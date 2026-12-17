@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Local PLY Viewer Test (Three.js)</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: system-ui, -apple-system, sans-serif;
+      background: #121417;
+      color: #f3f4f6;
+      overflow: hidden;
+    }
+    #hud {
+      position: fixed;
+      top: 12px;
+      left: 12px;
+      z-index: 10;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      align-items: center;
+      background: rgba(20, 24, 29, 0.85);
+      padding: 10px 14px;
+      border-radius: 10px;
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      backdrop-filter: blur(8px);
+    }
+    #status {
+      font-size: 13px;
+      color: #cbd5e1;
+    }
+    canvas {
+      display: block;
+      width: 100vw;
+      height: 100vh;
+    }
+  </style>
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://unpkg.com/three@0.170.0/build/three.module.js",
+        "three/addons/": "https://unpkg.com/three@0.170.0/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div id="hud">
+    <label>
+      <input id="plyInput" type="file" accept=".ply" />
+    </label>
+    <span id="status">Select a local .ply file to test</span>
+  </div>
+
+  <script type="module">
+    import * as THREE from 'three';
+    import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+    import { PLYLoader } from 'three/addons/loaders/PLYLoader.js';
+
+    const inputEl = document.getElementById('plyInput');
+    const statusEl = document.getElementById('status');
+
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x121417);
+
+    const camera = new THREE.PerspectiveCamera(
+      60,
+      window.innerWidth / window.innerHeight,
+      0.01,
+      1000
+    );
+    camera.position.set(0, 1, 3);
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    document.body.appendChild(renderer.domElement);
+
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true;
+
+    scene.add(new THREE.AmbientLight(0xffffff, 1.1));
+    const dirLight = new THREE.DirectionalLight(0xffffff, 1.4);
+    dirLight.position.set(3, 5, 4);
+    scene.add(dirLight);
+
+    const loader = new PLYLoader();
+    let currentObject = null;
+    let activeBlobUrl = null;
+
+    function disposeCurrent() {
+      if (currentObject) {
+        scene.remove(currentObject);
+        currentObject.geometry?.dispose();
+        if (Array.isArray(currentObject.material)) {
+          currentObject.material.forEach((m) => m.dispose());
+        } else {
+          currentObject.material?.dispose();
+        }
+        currentObject = null;
+      }
+      if (activeBlobUrl) {
+        URL.revokeObjectURL(activeBlobUrl);
+        activeBlobUrl = null;
+      }
+    }
+
+    function fitCameraToObject(obj) {
+      const box = new THREE.Box3().setFromObject(obj);
+      if (box.isEmpty()) return;
+
+      const center = box.getCenter(new THREE.Vector3());
+      const size = box.getSize(new THREE.Vector3());
+      const maxDim = Math.max(size.x, size.y, size.z) || 1;
+
+      obj.position.sub(center);
+      controls.target.set(0, 0, 0);
+
+      const fov = THREE.MathUtils.degToRad(camera.fov);
+      const distance = (maxDim / 2) / Math.tan(fov / 2) * 1.6;
+      camera.position.set(distance * 0.6, distance * 0.4, distance);
+      camera.near = Math.max(0.001, distance / 100);
+      camera.far = distance * 100;
+      camera.updateProjectionMatrix();
+      controls.update();
+    }
+
+    inputEl.addEventListener('change', (event) => {
+      const file = event.target.files?.[0];
+      if (!file) return;
+
+      disposeCurrent();
+      activeBlobUrl = URL.createObjectURL(file);
+      statusEl.textContent = `Loading ${file.name} (${(file.size / (1024 * 1024)).toFixed(1)} MB)...`;
+
+      loader.load(
+        activeBlobUrl,
+        (geometry) => {
+          geometry.computeBoundingBox();
+          const hasColor = Boolean(geometry.getAttribute('color'));
+          const hasFaces = Boolean(geometry.index) || geometry.getAttribute('normal') !== undefined;
+
+          if (hasFaces && geometry.index) {
+            if (!geometry.getAttribute('normal')) {
+              geometry.computeVertexNormals();
+            }
+            const material = new THREE.MeshStandardMaterial({
+              vertexColors: hasColor,
+              roughness: 0.7,
+              metalness: 0.05,
+              side: THREE.DoubleSide
+            });
+            currentObject = new THREE.Mesh(geometry, material);
+          } else {
+            const material = new THREE.PointsMaterial({
+              size: 0.015,
+              vertexColors: hasColor,
+              color: hasColor ? 0xffffff : 0x38bdf8
+            });
+            currentObject = new THREE.Points(geometry, material);
+          }
+
+          scene.add(currentObject);
+          fitCameraToObject(currentObject);
+
+          const vertexCount = geometry.getAttribute('position')?.count ?? 0;
+          statusEl.textContent = `Loaded ${file.name} — ${vertexCount.toLocaleString()} vertices`;
+        },
+        undefined,
+        (err) => {
+          console.error(err);
+          statusEl.textContent = `Failed to load ${file.name} (check console or format)`;
+        }
+      );
+    });
+
+    window.addEventListener('resize', () => {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+
+    function animate() {
+      requestAnimationFrame(animate);
+      controls.update();
+      renderer.render(scene, camera);
+    }
+    animate();
+  </script>
+</body>
+</html>
